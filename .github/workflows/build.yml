@@ -1,0 +1,103 @@
+name: Build MuJoCo for Intel macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      PACKAGE_NAME: mujoco-4.2.0-macos-x86_64
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - name: Check out MuJoCo 4.2.0
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: google-deepmind/mujoco
+          ref: de0e1b204e988a2a014e24dcf17883f272fc119c
+          persist-credentials: false
+
+      - name: Build and install the SDK and simulator
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/$PACKAGE_NAME" \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DMUJOCO_ENABLE_AVX=OFF \
+            -DMUJOCO_ENABLE_AVX_INTRINSICS=OFF \
+            -DMUJOCO_ENABLE_RPATH=ON \
+            -DMUJOCO_BUILD_TESTS=OFF
+          cmake --build build --parallel 4
+          cmake --install build
+
+      - name: Verify the packaged binaries and step a simulation
+        run: |
+          prefix="$RUNNER_TEMP/$PACKAGE_NAME"
+          test -x "$prefix/bin/simulate"
+          test -f "$prefix/lib/libmujoco.dylib"
+
+          while IFS= read -r -d '' binary; do
+            if [[ "$(file -b "$binary")" != Mach-O* ]]; then
+              continue
+            fi
+            test "$(lipo -archs "$binary")" = x86_64
+            min_version="$(xcrun vtool -show-build "$binary" |
+              awk '$1 == "minos" || $1 == "version" { print $2; exit }')"
+            if [[ ! "$min_version" =~ ^([0-9]+)\.[0-9]+(\.[0-9]+)?$ ]] ||
+              (( ${BASH_REMATCH[1]} > 13 )); then
+              echo "Unexpected macOS deployment target for $binary: $min_version"
+              exit 1
+            fi
+            echo "${binary#"$prefix/"} targets macOS $min_version"
+          done < <(find "$prefix/bin" "$prefix/lib" -type f -print0)
+
+          cat > "$RUNNER_TEMP/smoke.c" <<'C'
+          #include <stdio.h>
+          #include <mujoco/mujoco.h>
+
+          int main(void) {
+            char error[1024];
+            mjModel* model = mj_loadXML("model/slider_crank/slider_crank.xml", NULL, error, sizeof(error));
+            if (!model) {
+              fprintf(stderr, "%s\n", error);
+              return 1;
+            }
+            mjData* data = mj_makeData(model);
+            if (!data) {
+              mj_deleteModel(model);
+              return 1;
+            }
+            mj_step(model, data);
+            int ok = mj_version() == mjVERSION_HEADER && data->time > 0;
+            mj_deleteData(data);
+            mj_deleteModel(model);
+            return ok ? 0 : 1;
+          }
+          C
+          clang -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" \
+            "$RUNNER_TEMP/smoke.c" -lmujoco -o "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke"
+
+      - name: Package the build
+        run: |
+          cp LICENSE "$RUNNER_TEMP/$PACKAGE_NAME/"
+          tar -czf "$PACKAGE_NAME.tar.gz" -C "$RUNNER_TEMP" "$PACKAGE_NAME"
+          shasum -a 256 "$PACKAGE_NAME.tar.gz" > "$PACKAGE_NAME.tar.gz.sha256"
+
+      - name: Upload the build
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.PACKAGE_NAME }}
+          path: |
+            ${{ env.PACKAGE_NAME }}.tar.gz
+            ${{ env.PACKAGE_NAME }}.tar.gz.sha256
+          if-no-files-found: error
