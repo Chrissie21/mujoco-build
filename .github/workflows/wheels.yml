@@ -1,4 +1,4 @@
-name: Publish MuJoCo Intel macOS wheels
+name: Publish MuJoCo wheel for Intel macOS
 
 on:
   workflow_dispatch:
@@ -56,17 +56,13 @@ jobs:
     needs: sdk
     runs-on: macos-15-intel
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ['3.11', '3.12', '3.13', '3.14', '3.15']
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version: '3.15.3'
           architecture: x64
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -74,6 +70,7 @@ jobs:
       - name: Build wheel from the upstream 4.2.0 source distribution
         env:
           ARCHFLAGS: -arch x86_64
+          _PYTHON_HOST_PLATFORM: macosx-13.0-x86_64
           MUJOCO_PATH: ${{ runner.temp }}/sdk
           MUJOCO_PLUGIN_PATH: ${{ runner.temp }}/sdk/mujoco_plugin
           MUJOCO_CMAKE_ARGS: -G Ninja -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
@@ -83,10 +80,12 @@ jobs:
             'https://files.pythonhosted.org/packages/56/97/fba58399446836e53b2a1754cbdfa2aaa7c8754919660ee14106c89c2ff7/mujoco_core-4.2.0.tar.gz#sha256=63febf2fc1b49be9e664509b6131cf455bc92fe8070fb18bca9c36389409b343'
       - name: Check the binary targets and smoke-test a clean install
         run: |
-          shopt -s nullglob
-          wheels=(dist/mujoco_core-4.2.0-*-macosx_13_0_x86_64.whl)
-          test "${#wheels[@]}" -eq 1
-          wheel="${wheels[0]}"
+          wheel=dist/mujoco_core-4.2.0-cp315-cp315-macosx_13_0_x86_64.whl
+          if [[ ! -f "$wheel" ]]; then
+            echo "Expected the CPython 3.15 Intel wheel. Build output:"
+            ls -l dist
+            exit 1
+          fi
 
           unpacked="$RUNNER_TEMP/unpacked"
           python -m zipfile -e "$wheel" "$unpacked"
@@ -123,7 +122,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: wheel-python-${{ matrix.python }}
+          name: wheel-python-3.15
           path: dist/*.whl
           if-no-files-found: error
 
@@ -136,29 +135,26 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: wheel-python-*
+          name: wheel-python-3.15
           path: dist
-          merge-multiple: true
-      - name: Publish verified wheels and checksums
+      - name: Publish the wheel and checksum
         shell: bash
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          shopt -s nullglob
-          wheels=(mujoco_core-4.2.0-*-macosx_13_0_x86_64.whl)
-          test "${#wheels[@]}" -eq 5
-          sha256sum "${wheels[@]}" > SHA256SUMS.txt
+          wheel=mujoco_core-4.2.0-cp315-cp315-macosx_13_0_x86_64.whl
+          sha256sum "$wheel" > SHA256SUMS.txt
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Intel x86-64 builds of MuJoCo Core 4.2.0 for macOS 13 and newer, with one wheel per standard CPython version from 3.11 through 3.15.
+          MuJoCo Core 4.2.0 for standard CPython 3.15 on Intel Macs running macOS 13 or newer.
 
-          Download the wheel matching your Python version. For example, use `cp313` for Python 3.13. Install the downloaded file with `python -m pip install /path/to/wheel.whl`. In Python, use `import mujoco`.
+          Install the downloaded wheel with `python3.15 -m pip install /path/to/wheel.whl`. In Python, use `import mujoco`.
 
           These community builds package the upstream core physics bindings and bundled plugins. MuJoCo Studio is a separate package.
 
-          Each wheel passed an architecture and deployment target check, a clean install, and a simulation smoke test on an Intel GitHub Actions runner. See `SHA256SUMS.txt` for download checksums.
+          The wheel passed an architecture and deployment target check, a clean install, and a simulation smoke test on an Intel GitHub Actions runner. See `SHA256SUMS.txt` for the wheel checksum.
           NOTES
-          gh release create "$RELEASE_TAG" "${wheels[@]}" SHA256SUMS.txt \
+          gh release create "$RELEASE_TAG" "$wheel" SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title 'MuJoCo Core 4.2.0 for Intel macOS' \
             --notes-file "$RUNNER_TEMP/release-notes.md"
